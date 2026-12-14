@@ -1,0 +1,59 @@
+name: Refresh PubMed mirror
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 0,6,12,18 * * *'
+concurrency:
+  group: pubmed-mirror
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pages: read
+    outputs:
+      fetch_ok: ${{ steps.fetch.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test parser
+        run: python3 -m unittest discover -s tests -v
+      - name: Retrieve RSS and render site
+        id: fetch
+        run: |
+          if python3 monitor.py; then
+            echo 'ok=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ok=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::RSS retrieval failed; preserving previous archive and publishing failure status.'
+          fi
+      - name: Persist archive
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/state.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Refresh PubMed mirror archive'
+            git push
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+  deploy:
+    needs: refresh
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
+      - name: Flag failed source retrieval after status is published
+        if: needs.refresh.outputs.fetch_ok != 'true'
+        run: exit 1
